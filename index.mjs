@@ -41,7 +41,7 @@ import { MinimalVariantGate } from "./src/capy/application/minimal-gate.mjs"
 import { NativeToolGuard } from "./src/capy/application/native-tool-guard.mjs"
 import { ToolBridgeHub } from "./src/capy/application/tool-bridge.mjs"
 import { LoginUseCase, loginJwtOf } from "./src/capy/application/login.mjs"
-import { createLoginSetupWizard, inspectCapySetup } from "./src/capy/application/setup-guide.mjs"
+import { configureCapySetup, createLoginSetupWizard, inspectCapySetup } from "./src/capy/application/setup-guide.mjs"
 import { createProxiedWebSocketClass } from "./src/capy/adapters/platform/proxy-websocket.mjs"
 import { ensureEmptyInstructionFile } from "./src/capy/application/framework-reads.mjs"
 import { PromptToolBridge } from "./src/capy/application/tools.mjs"
@@ -172,6 +172,10 @@ export const CapyAuthPlugin = async (_ctx = {}, _options = {}) => {
     openUrl: _options?.openSetupGuide ?? _options?.setupGuide?.openUrl,
     isEnabled: () => _ctx?.magpie?.option?.(providerId, "setup-guide") !== false,
     inspect: _options?.inspectSetup ?? (({ session, signal, timeoutMs }) => inspectCapySetup({
+      app, session, signal, timeoutMs,
+      sessionJwt: (s, sig) => loginJwtOf(s) || chat.sessionJwt(s, sig),
+    })),
+    configure: _options?.configureSetup ?? (({ session, signal, timeoutMs }) => configureCapySetup({
       app, session, signal, timeoutMs,
       sessionJwt: (s, sig) => loginJwtOf(s) || chat.sessionJwt(s, sig),
     })),
@@ -487,7 +491,7 @@ export const CapyAuthPlugin = async (_ctx = {}, _options = {}) => {
         {
           key: "setup-guide",
           label: "登录后自动检测 Capy 端配置并提醒",
-          description: "默认开启。登录后自动只读检测 bridge 占位 MCP 与模型 Compact at。配齐后直接完成登录，缺项时在 Magpie 登录弹窗内提示，可一键跳转 GitHub README 查看图文步骤。",
+          description: "默认开启。登录后只读检测 bridge 占位 MCP 与模型 Compact at。缺项时可在 Magpie 登录弹窗点击「一键自动配置」，或查看 GitHub README 手动配置。仅点击自动配置后才写入。",
           default: true,
           placement: "top",
         },

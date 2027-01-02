@@ -1,6 +1,6 @@
 {
   "name": "magpie-capy-bridge",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "CapyBridge：原生隧道+占位MCP工具桥，跨端压缩通配Agent免费模型。配bridge MCP调高压缩阈值，适配Magpie与SQLite。",
   "type": "module",
   "main": "./index.mjs",
@@ -9,9 +9,12 @@
     "index.mjs",
     "src",
     "README.md",
+    "README_EN.md",
     "CHANGELOG.md",
     "LICENSE",
     "NOTICE.md",
+    "docs/configuration.md",
+    "docs/troubleshooting.md",
     "docs/internals.md"
   ],
   "keywords": [

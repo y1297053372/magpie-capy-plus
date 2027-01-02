@@ -245,6 +245,65 @@ for (const [index, method] of ["local", "browser"].entries()) {
   })
 }
 
+test("默认向导仅点击自动配置才创建 bridge 和写个人阈值，复查完成后无参交接", async t => {
+  const app = CapyAppClient.prototype
+  t.mock.method(globalThis, "fetch", assert.fail)
+  const login = t.mock.method(LoginUseCase.prototype, "login", async () => offlineSession)
+  t.mock.method(app, "sessionJwt", async () => "offline")
+  const servers = [], personal = []
+  const list = t.mock.method(app, "listMcpServers", async () => servers)
+  t.mock.method(app, "listMyCompactAt", async () => personal)
+  t.mock.method(app, "listCompactAt", async () => [])
+  t.mock.method(app, "listAppModels", async () => [{ id: "demo", auth: "capy", ads: true, limits: { context: 1_048_576 } }])
+  const create = t.mock.method(app, "createMcpServer", async (_jwt, _org, config) => servers.push({ ...config, enabled: true }))
+  const update = t.mock.method(app, "upsertMyCompactAt", async (_jwt, _org, rule) => personal.push(rule))
+  const plugin = await CapyAuthPlugin({}, { ...guideOptions, openSetupGuide: assert.fail })
+  try {
+    const [local] = plugin.auth.methods
+    const step = await local.ask({})
+    assert.equal(step.options[0].value, "auto_configure")
+    assert.equal(create.mock.callCount(), 0)
+    assert.equal(update.mock.callCount(), 0)
+    const click = () => local.ask({ setup_1: "auto_configure" })
+    assert.equal(await click(), null)
+    assert.equal(await click(), null)
+    assert.equal(create.mock.callCount(), 1)
+    assert.equal(update.mock.callCount(), 1)
+    assert.equal(list.mock.callCount(), 3)
+    assert.deepEqual(personal, [{ model: "demo", compactAt: 1_048_576 }])
+    const record = await (await local.authorize()).callback()
+    assert.equal(record.accountId, offlineSession.accountId)
+    assert.equal(login.mock.callCount(), 1)
+  } finally {
+    await plugin.dispose()
+  }
+})
+
+test("dispose 立即取消注入的自动配置，不接收迟到的完成结果", async t => {
+  const started = Promise.withResolvers()
+  const late = Promise.withResolvers()
+  t.mock.method(LoginUseCase.prototype, "login", async () => offlineSession)
+  const configureSetup = t.mock.fn(({ signal }) => { started.resolve(signal); return late.promise })
+  const plugin = await CapyAuthPlugin({}, {
+    ...guideOptions, openSetupGuide: assert.fail, configureSetup,
+    inspectSetup: () => evaluateCapySetup({ mcpServers: [], myCompactAt: [] }),
+  })
+  try {
+    const [, browser] = plugin.auth.methods
+    await browser.ask({})
+    const cancelled = assert.rejects(browser.ask({ setup_1: "auto_configure" }), { name: "AbortError" })
+    const signal = await started.promise
+    await plugin.dispose()
+    await cancelled
+    assert.equal(signal.aborted, true)
+    assert.equal(configureSetup.mock.callCount(), 1)
+    late.resolve({ inspection: { outcome: "complete" } })
+    await assert.rejects(browser.ask({}), /已关闭/u)
+  } finally {
+    await plugin.dispose()
+  }
+})
+
 test("dispose 中止浏览器登录和本机检测，不等迟到的云端响应", async t => {
   const loggingIn = Promise.withResolvers()
   const inspecting = Promise.withResolvers()
@@ -469,7 +528,7 @@ test("auth.options 声明了插件选项栏，且默认置顶（placement: top�
   assert.equal(options.length, 5)
   assert.deepEqual(options[4], {
     key: "setup-guide", label: "登录后自动检测 Capy 端配置并提醒",
-    description: "默认开启。登录后自动只读检测 bridge 占位 MCP 与模型 Compact at。配齐后直接完成登录，缺项时在 Magpie 登录弹窗内提示，可一键跳转 GitHub README 查看图文步骤。",
+    description: "默认开启。登录后只读检测 bridge 占位 MCP 与模型 Compact at。缺项时可在 Magpie 登录弹窗点击「一键自动配置」，或查看 GitHub README 手动配置。仅点击自动配置后才写入。",
     placement: "top", default: true,
   })
   assert.ok(options.length <= 16)

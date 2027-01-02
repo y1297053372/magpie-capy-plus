@@ -466,6 +466,21 @@ export class CapyAppClient {
     return compactRules(body);
   }
 
+  async createMcpServer(jwt, orgId, payload, signal, clientId = "") {
+    return this.json(jwt, `/orgs/${encodeURIComponent(orgId)}/mcp-servers`,
+      { method: "POST", body: JSON.stringify(payload), signal }, {}, { maxRetries: 0 }, clientId);
+  }
+
+  async enableMcpServer(jwt, orgId, serverId, signal, clientId = "") {
+    return this.json(jwt, `/orgs/${encodeURIComponent(orgId)}/mcp-servers/${encodeURIComponent(serverId)}/enable`,
+      { method: "POST", body: "{}", signal }, {}, { maxRetries: 0 }, clientId);
+  }
+
+  async upsertMyCompactAt(jwt, orgId, { model, compactAt }, signal, clientId = "") {
+    return this.json(jwt, `/orgs/${encodeURIComponent(orgId)}/me/models/compact-at`,
+      { method: "PUT", body: JSON.stringify({ model, compactAt }), signal }, {}, { maxRetries: 0 }, clientId);
+  }
+
   async getContextUsage(jwt, orgId, jamId, signal, clientId = "") {
     const body = await this.json(jwt, `/orgs/${encodeURIComponent(orgId)}/jams/${encodeURIComponent(jamId)}/events/context-usage`, { method: "GET", ...signal ? { signal } : {} }, {}, { maxRetries: 0 }, clientId);
     return {

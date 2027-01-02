@@ -4,21 +4,30 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { redact } from "../observability/redact.mjs";
 import path from "node:path";
 import { withSignal } from "../adapters/platform/http.mjs";
+import { isZeroCostFirstParty } from "./app-free-models.mjs";
 
 export const CAPY_README_SETUP_URL = "https://github.com/y1297053372/magpie-capy-bridge#3-capy-%E7%AB%AF%E5%BF%85%E9%85%8D%E4%B8%8E%E6%8E%A8%E8%8D%90%E8%AE%BE%E7%BD%AE";
 export const DEFAULT_COMPACT_AT_FLOOR = 400_000;
+export const BRIDGE_MCP_PAYLOAD = Object.freeze({
+  owner: "organization", serverKey: "bridge", displayName: "CapyBridge", placement: "machine",
+  transport: "stdio", command: "node", args: Object.freeze(["-e", "0"]), auth: "none",
+});
+
+const normalized = value => typeof value === "string" ? value.trim().toLowerCase() : "";
+const isBridge = server => normalized(server?.serverKey) === "bridge";
+const isStdio = server => normalized(server.transport) === "stdio";
+const allProjects = server => server.projectId == null || server.projectId === "";
 
 function evaluateMcp(servers) {
   if (!Array.isArray(servers)) return { status: "unknown", reason: "unavailable" };
-  const normalized = value => typeof value === "string" ? value.trim().toLowerCase() : "";
-  const bridges = servers.filter(server => normalized(server?.serverKey) === "bridge");
+  const bridges = servers.filter(isBridge);
   if (!bridges.length) return { status: "missing", reason: "not_found" };
   const enabled = bridges.filter(server => server.enabled === true);
-  if (!enabled.length) return { status: "missing", reason: "disabled" };
-  const stdio = enabled.filter(server => normalized(server.transport) === "stdio");
+  const stdio = (enabled.length ? enabled : bridges).filter(isStdio);
   if (!stdio.length) return { status: "missing", reason: "wrong_transport" };
-  if (!stdio.some(server => server.projectId == null || server.projectId === ""))
+  if (!stdio.some(allProjects))
     return { status: "missing", reason: "project_scoped" };
+  if (!enabled.length) return { status: "missing", reason: "disabled" };
   return { status: "configured", extraEnabledCount: servers.filter(server => server?.enabled === true).length - 1 };
 }
 
@@ -41,6 +50,17 @@ export function evaluateCapySetup({ mcpServers, myCompactAt, orgCompactAt } = {}
   return { mcp, compactAt, complete, missing, outcome: complete ? "complete" : missing ? "missing" : "unknown" };
 }
 
+// 每项独立响应取消，保留其他接口已经返回的结果。查询失败与已核实的空列表必须区分。
+async function readSetup(app, session, jwt, signal, includeModels = false) {
+  const methods = ["listMcpServers", "listMyCompactAt", "listCompactAt"];
+  if (includeModels) methods.push("listAppModels");
+  const results = await Promise.allSettled(methods.map(method =>
+    withSignal(signal, () => app[method](jwt, session.orgId, signal, session.clientId))));
+  const [mcpServers, myCompactAt, orgCompactAt, models] = results.map(result =>
+    result.status === "fulfilled" && Array.isArray(result.value) ? result.value : null);
+  return { mcpServers, myCompactAt, orgCompactAt, models };
+}
+
 export async function inspectCapySetup({ app, session, signal, timeoutMs = 6000, sessionJwt } = {}) {
   let timer;
   try {
@@ -54,13 +74,108 @@ export async function inspectCapySetup({ app, session, signal, timeoutMs = 6000,
       : () => app.sessionJwt(session.clerk, probeSignal);
     const jwt = await withSignal(probeSignal, loadJwt);
     if (!jwt) return evaluateCapySetup();
-    // 每个查询独立响应取消，超时仍保留其他接口已经返回的结果。
-    const results = await Promise.allSettled(["listMcpServers", "listMyCompactAt", "listCompactAt"].map(method =>
-      withSignal(probeSignal, () => app[method](jwt, session.orgId, probeSignal, session.clientId))));
-    const [mcpServers, myCompactAt, orgCompactAt] = results.map(result => result.status === "fulfilled" ? result.value : null);
-    return evaluateCapySetup({ mcpServers, myCompactAt, orgCompactAt });
+    return evaluateCapySetup(await readSetup(app, session, jwt, probeSignal));
   } catch {
     return evaluateCapySetup();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 只保留错误类别，不把响应正文、组织信息或请求头带进向导。
+function writeError(error) {
+  if (error?.status === 403) return "权限不足";
+  if (error?.status === 401) return "登录已过期";
+  if (error?.name === "TimeoutError") return "请求超时";
+  return "写入失败";
+}
+
+async function configureBridge(servers, write) {
+  const current = evaluateMcp(servers);
+  if (current.status === "unknown") return { status: "skipped", reason: "unavailable" };
+  if (current.status === "configured") return { status: "already_configured" };
+  try {
+    if (current.reason === "not_found") {
+      await write("createMcpServer", BRIDGE_MCP_PAYLOAD);
+      return { status: "created" };
+    }
+    const disabled = servers.find(server => isBridge(server) && server.enabled === false && isStdio(server)
+      && allProjects(server) && typeof server.id === "string" && server.id.trim());
+    if (!disabled) return { status: "conflict", reason: current.reason === "disabled" ? "missing_id" : current.reason };
+    await write("enableMcpServer", disabled.id);
+    return { status: "enabled" };
+  } catch (error) {
+    return { status: "failed", error: writeError(error) };
+  }
+}
+
+function compactAtModelName(id) {
+  if (typeof id !== "string") return "";
+  const trimmed = id.trim();
+  if (!trimmed) return "";
+  const slash = trimmed.lastIndexOf("/");
+  const bare = (slash >= 0 ? trimmed.slice(slash + 1) : trimmed).trim().toLowerCase();
+  return bare && bare.length <= 64 && /^[a-z0-9][a-z0-9.-]*$/u.test(bare) ? bare : "";
+}
+
+async function configureCompactAt({ myCompactAt, orgCompactAt, models }, write, signal) {
+  if (evaluateCompactAt(myCompactAt, orgCompactAt).status === "configured") return { status: "already_configured" };
+  // 个人规则不可读时，不能证明覆盖写入只会调高阈值。
+  if (!myCompactAt || !models) return { status: "skipped", reason: "unavailable" };
+  const candidates = [];
+  for (const m of models) {
+    if (m?.auth !== "capy" || m.byok || m.unavailable) continue;
+    const model = compactAtModelName(m.id);
+    if (!model || !Number.isInteger(m.limits?.context) || m.limits.context <= DEFAULT_COMPACT_AT_FLOOR) continue;
+    candidates.push({ model, context: m.limits.context, free: isZeroCostFirstParty(m) || m.ads === true });
+  }
+  const free = candidates.filter(m => m.free);
+  const targets = new Map();
+  for (const m of free.length ? free : candidates) {
+    if (!free.length && targets.size >= 5) break;
+    if (!targets.has(m.model)) targets.set(m.model, m.context);
+  }
+  if (!targets.size) return { status: "no_target" };
+  const current = new Map();
+  for (const { model, compactAt } of myCompactAt) {
+    const key = compactAtModelName(model);
+    if (key) current.set(key, Math.max(current.get(key) ?? 0, compactAt));
+  }
+  let updated = 0;
+  const errors = [];
+  for (const [model, compactAt] of targets) {
+    signal.throwIfAborted();
+    if (current.get(model) >= compactAt) continue;
+    try {
+      await write("upsertMyCompactAt", { model, compactAt });
+      updated++;
+    } catch (error) {
+      signal.throwIfAborted();
+      errors.push(writeError(error));
+    }
+  }
+  return { status: errors.length ? (updated ? "partial" : "failed") : "updated", updated, errors };
+}
+
+export async function configureCapySetup({ app, session, signal, timeoutMs = 15_000, sessionJwt } = {}) {
+  signal?.throwIfAborted();
+  if (!session?.orgId?.trim() || !session.clerk) throw new Error("Capy 登录信息不完整，请重新登录");
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(new DOMException("Timeout", "TimeoutError")), timeoutMs);
+  const active = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+  try {
+    const jwt = await withSignal(active, () => sessionJwt ? sessionJwt(session, active) : app.sessionJwt(session.clerk, active));
+    if (!jwt) throw new Error("无法确认 Capy 登录状态，请重新登录");
+    const before = await readSetup(app, session, jwt, active, true);
+    active.throwIfAborted();
+    const write = (method, value) => withSignal(active, () => app[method](jwt, session.orgId, value, active, session.clientId));
+    const mcp = await configureBridge(before.mcpServers, write);
+    active.throwIfAborted();
+    const compactAt = await configureCompactAt(before, write, active);
+    active.throwIfAborted();
+    const inspection = evaluateCapySetup(await readSetup(app, session, jwt, active));
+    active.throwIfAborted();
+    return { mcp, compactAt, inspection, configured: inspection.outcome === "complete" };
   } finally {
     clearTimeout(timer);
   }
@@ -69,6 +184,7 @@ export async function inspectCapySetup({ app, session, signal, timeoutMs = 6000,
 const mcpReasons = {
   not_found: "尚未创建 bridge", disabled: "bridge 未启用",
   wrong_transport: "传输方式应为 STDIO", project_scoped: "仅对单个项目生效",
+  missing_id: "缺少可启用的服务器编号",
 };
 
 function missingSummary({ mcp, compactAt }) {
@@ -82,25 +198,50 @@ function missingSummary({ mcp, compactAt }) {
   return parts;
 }
 
-export function formatSetupPromptMessage({ accountId, inspection = evaluateCapySetup(), note } = {}) {
+function canConfigure({ outcome, mcp, compactAt } = {}) {
+  return outcome === "missing" && ((mcp?.status === "missing" && ["not_found", "disabled"].includes(mcp.reason))
+    || compactAt?.status === "missing");
+}
+
+function configurationNote({ mcp, compactAt, inspection }) {
+  const parts = [];
+  if (mcp?.status === "created") parts.push("已创建 bridge");
+  if (mcp?.status === "enabled") parts.push("已启用 bridge");
+  if (mcp?.status === "conflict") parts.push("已有 bridge 未改动，请手动检查");
+  if (mcp?.status === "failed") parts.push("bridge 写入失败");
+  if (mcp?.status === "skipped") parts.push("未查到 MCP 列表，已跳过");
+  if (compactAt?.updated > 0) parts.push("已调高 " + compactAt.updated + " 个模型的 Compact at");
+  if (compactAt?.status === "no_target") parts.push("没有可调高的长上下文模型");
+  if (compactAt?.status === "skipped") parts.push("模型或个人规则查询失败，已跳过");
+  if (compactAt?.status === "partial") parts.push("部分模型写入失败");
+  if (compactAt?.status === "failed") parts.push("模型阈值写入失败");
+  if (inspection?.outcome === "unknown") parts.push("复查未能确认结果");
+  return (parts.length ? parts.join("，") : "配置尚未完成") + "。请重新检测或查看 README 手动配置。";
+}
+
+export function formatSetupPromptMessage({ accountId, inspection = evaluateCapySetup(), note, automatic = canConfigure(inspection) } = {}) {
   const { mcp, compactAt } = inspection;
   const missing = missingSummary({ mcp, compactAt });
   // Magpie 登录提示使用普通 <span>（white-space: normal 会把换行折叠成空格），
   // 因此输出单段克制短句，详细图文步骤交给 README 按钮直达。
   if (note) {
+    note = redact(note).replace(/\s+/gu, " ").trim();
     return missing.length
       ? `${note} 当前缺项：${missing.join("、")}。`
       : note;
   }
   const account = String(accountId ?? "").replace(/\s+/gu, " ").trim().slice(0, 120);
   const head = account ? `已登录 Capy（${account}）` : "已登录 Capy";
+  const guide = !automatic ? "请查看 README，配好后点「重新检测」。"
+    : "可点「一键自动配置」或查看 README 手动配置。"
+      + (compactAt?.status === "missing" ? "优先调高免费模型，无匹配时最多调高 5 个其他模型。" : "");
   if (missing.length === 2) {
-    return `${head}，还缺 2 项必配：${missing[0]}、${missing[1]}。请查看 README 图文配置，配好后点「重新检测」。`;
+    return `${head}，还缺 2 项必配：${missing[0]}、${missing[1]}。${guide}`;
   }
   if (missing.length === 1) {
     const okPart = mcp?.status === "configured" ? "占位 MCP 已就绪，"
       : compactAt?.status === "configured" ? "模型压缩上限已调高，" : "";
-    return `${head}，${okPart}还差 1 项必配：${missing[0]}。请查看 README 完成配置，配好后点「重新检测」。`;
+    return `${head}，${okPart}还差 1 项必配：${missing[0]}。${guide}`;
   }
   return `${head}，暂未能确认云端配置（查询失败或超时）。如尚未在 Capy 桌面端配置 bridge 占位 MCP 与模型 Compact at，建议先查看 README。`;
 }
@@ -162,6 +303,10 @@ const setupOptions = [
   { label: "我已配好，重新检测", value: "recheck", hint: "重新核对 Capy 云端配置" },
   { label: "稍后配置，完成登录", value: "continue", hint: "先保存登录，稍后再配置" },
 ];
+const automaticOptions = [
+  { label: "一键自动配置（推荐）", value: "auto_configure", hint: "自动创建/启用 bridge 占位 MCP 并调高免费长上下文模型 Compact at" },
+  ...setupOptions,
+];
 const waitOptions = [
   { label: "我已完成登录，继续", value: "wait" },
   { label: "重新打开登录窗口", value: "reopen" },
@@ -170,7 +315,7 @@ const SESSION_TTL_MS = 120_000;
 const WAITING = Symbol("waiting");
 
 export function createLoginSetupWizard({
-  stateDir, login, inspect, openUrl, isEnabled, logger, env = process.env, isTest = false, platform = process.platform,
+  stateDir, login, inspect, configure, openUrl, isEnabled, logger, env = process.env, isTest = false, platform = process.platform,
   enabled = true, browserWaitMs = 45_000, inspectTimeoutMs = 5_000, readmeUrl = CAPY_README_SETUP_URL,
 } = {}) {
   const marker = stateDir && path.join(stateDir, "setup-guide-shown.json");
@@ -210,10 +355,11 @@ export function createLoginSetupWizard({
 
   function prompt(flow, note) {
     const waiting = !flow.session;
+    const automatic = !waiting && typeof configure === "function" && canConfigure(flow.inspection);
     const key = waiting ? "wait_" + ++flow.waitStep : "setup_" + ++flow.setupStep;
     const message = waiting ? "仍在独立浏览器窗口等待 Capy 登录（无需重开），完成后点击下方继续。"
-      : formatSetupPromptMessage({ accountId: flow.session.accountId, inspection: flow.inspection, note });
-    flow.prompt = { type: "select", key, message, options: waiting ? waitOptions : setupOptions };
+      : formatSetupPromptMessage({ accountId: flow.session.accountId, inspection: flow.inspection, note, automatic });
+    flow.prompt = { type: "select", key, message, options: waiting ? waitOptions : automatic ? automaticOptions : setupOptions };
     return flow.prompt;
   }
 
@@ -272,6 +418,28 @@ export function createLoginSetupWizard({
       flow.probe = undefined;
     }
     const { method, controller: { signal } } = flow;
+    if (action === "auto_configure") {
+      const { session } = flow;
+      const timeoutMs = 15_000;
+      const deadline = new AbortController();
+      const active = AbortSignal.any([signal, deadline.signal]);
+      const timer = setTimeout(() => deadline.abort(new DOMException("Timeout", "TimeoutError")), timeoutMs);
+      try {
+        const result = await withSignal(active, () => configure({
+          method, session, orgId: session.orgId, accountId: session.accountId, signal: active, timeoutMs,
+        }));
+        signal.throwIfAborted();
+        flow.inspection = result?.inspection ?? evaluateCapySetup();
+        if (flow.inspection.outcome === "complete") return finish(flow);
+        return prompt(flow, configurationNote(result ?? {}));
+      } catch (error) {
+        signal.throwIfAborted();
+        warn();
+        return prompt(flow, "自动配置未完成（" + writeError(error) + "）。请先重新检测，或查看 README 手动配置。");
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     if (action === "open_readme") {
       let opened = false;
       try {

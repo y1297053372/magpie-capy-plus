@@ -8,7 +8,7 @@ import { CapyAppClient } from "../src/capy/adapters/capy/app-client.mjs";
 import { LoginUseCase, loginJwtOf } from "../src/capy/application/login.mjs";
 import {
   CAPY_README_SETUP_URL, DEFAULT_COMPACT_AT_FLOOR, createLoginSetupWizard, evaluateCapySetup,
-  inspectCapySetup, formatSetupPromptMessage,
+  BRIDGE_MCP_PAYLOAD, configureCapySetup, inspectCapySetup, formatSetupPromptMessage,
 } from "../src/capy/application/setup-guide.mjs";
 
 const signedIn = { accountId: "demo offline", orgId: "first-org" };
@@ -73,6 +73,27 @@ test("配置接口只读、零重试，兼容 items 和裸数组，丢弃无效�
   }
   body = { items: null };
   await assert.rejects(app.listMcpServers("offline", session.orgId), /列表格式无效/u);
+});
+
+test("配置写接口精确编码路径，仅提交规定字段，透传信号和客户端且禁止重试", async t => {
+  const app = new CapyAppClient(assert.fail);
+  const signal = new AbortController().signal;
+  const json = t.mock.method(app, "json", async () => ({}));
+  const payload = { owner: "organization", serverKey: "bridge", displayName: "CapyBridge", placement: "machine",
+    transport: "stdio", command: "node", args: ["-e", "0"], auth: "none" };
+  assert.deepEqual(BRIDGE_MCP_PAYLOAD, payload);
+  assert.ok(Object.isFrozen(BRIDGE_MCP_PAYLOAD) && Object.isFrozen(BRIDGE_MCP_PAYLOAD.args));
+  for (const [name, argument, method, suffix, expected] of [
+    ["createMcpServer", payload, "POST", "mcp-servers", payload],
+    ["enableMcpServer", "a /?#", "POST", "mcp-servers/a%20%2F%3F%23/enable", {}],
+    ["upsertMyCompactAt", { ...raised[0], unused: true }, "PUT", "me/models/compact-at", raised[0]],
+  ]) {
+    await app[name]("offline", session.orgId, argument, signal, session.clientId);
+    assert.deepEqual(json.mock.calls.at(-1).arguments, [
+      "offline", "/orgs/sample%20%2F%20org/" + suffix, { method, body: JSON.stringify(expected), signal },
+      {}, { maxRetries: 0 }, session.clientId,
+    ]);
+  }
 });
 
 test("bridge 逐项区分缺失原因，任一已启用的全项目 stdio 即可，另计其余启用项", () => {
@@ -170,6 +191,176 @@ test("实查校验会话并服从外部取消，取票失败时不发起配置�
   assert.equal(app.listMcpServers.mock.callCount(), 0);
 });
 
+const longModel = { id: "demo", auth: "capy", limits: { context: 1_048_576 }, pricing: { input: 0, output: 0 } };
+
+function setupCloud({ servers = [], personal = [], org = [], models = [longModel] } = {}) {
+  const reads = [], writes = [], tickets = [];
+  const app = {
+    sessionJwt(...args) { tickets.push(args); return "offline"; },
+    listMcpServers(...args) { reads.push(["servers", ...args]); return servers; },
+    listMyCompactAt(...args) { reads.push(["personal", ...args]); return personal; },
+    listCompactAt(...args) { reads.push(["org", ...args]); return org; },
+    listAppModels(...args) { reads.push(["models", ...args]); return models; },
+    createMcpServer(...args) { writes.push(["create", ...args]); servers = [...servers, bridge]; },
+    enableMcpServer(...args) {
+      writes.push(["enable", ...args]);
+      servers = servers.map(m => m.id === args[2] ? { ...m, enabled: true } : m);
+    },
+    upsertMyCompactAt(...args) { writes.push(["compact", ...args]); personal = [...personal, args[2]]; },
+  };
+  return { app, reads, writes, tickets, run: options => configureCapySetup({ app, session, ...options }) };
+}
+
+test("一次取票并行预读四项，创建 bridge 与个人规则后用原票复查三项", async t => {
+  const f = setupCloud({ servers: [{ ...bridge, serverKey: "other" }] });
+  const gate = Promise.withResolvers();
+  const original = f.app.listMcpServers;
+  f.app.listMcpServers = async (...args) => {
+    const result = original(...args);
+    await gate.promise;
+    return result;
+  };
+  const sessionJwt = t.mock.fn(() => "shared");
+  const pending = f.run({ sessionJwt });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.reads.length, 4);
+  assert.equal(f.writes.length, 0);
+  gate.resolve();
+  const result = await pending;
+  assert.equal(sessionJwt.mock.callCount(), 1);
+  assert.equal(f.tickets.length, 0);
+  const [target, signal] = sessionJwt.mock.calls[0].arguments;
+  assert.equal(target, session);
+  assert.deepEqual(f.reads.map(([name]) => name), ["servers", "personal", "org", "models", "servers", "personal", "org"]);
+  for (const [, ...args] of f.reads) assert.deepEqual(args, ["shared", session.orgId, signal, session.clientId]);
+  assert.deepEqual(f.writes, [
+    ["create", "shared", session.orgId, BRIDGE_MCP_PAYLOAD, signal, session.clientId],
+    ["compact", "shared", session.orgId, raised[0], signal, session.clientId],
+  ]);
+  assert.equal(result.mcp.status, "created");
+  assert.equal(result.compactAt.updated, 1);
+  assert.equal(result.inspection.outcome, "complete");
+  assert.equal(result.configured, true);
+});
+
+test("只启用同名全项目 stdio，已有可用项优先，冲突或无编号不覆盖", async () => {
+  const disabled = { ...bridge, id: "match", enabled: false };
+  const other = { ...disabled, id: "other", serverKey: "other" };
+  const scoped = { ...disabled, id: "scoped", projectId: "p" };
+  const remote = { ...disabled, id: "remote", transport: "http" };
+  for (const [servers, status, reason] of [
+    [[other, scoped, remote, disabled], "enabled"],
+    [[disabled, bridge], "already_configured"],
+    [[other, scoped], "conflict", "project_scoped"],
+    [[{ ...remote, enabled: true }], "conflict", "wrong_transport"],
+    [[{ ...disabled, id: "" }], "conflict", "missing_id"],
+  ]) {
+    const f = setupCloud({ servers, org: raised });
+    const result = await f.run();
+    assert.equal(result.mcp.status, status);
+    assert.equal(result.mcp.reason, reason);
+    assert.equal(result.configured, status !== "conflict");
+    assert.equal(result.compactAt.status, "already_configured");
+    assert.equal(f.tickets.length, 1);
+    assert.deepEqual(f.writes.map(([method, , , id]) => [method, id]), status === "enabled" ? [["enable", "match"]] : []);
+  }
+});
+
+test("读取失败跳过对应写入，未确认的个人规则不能覆盖，已调高的规则不降配", async () => {
+  for (const [method, field, expected] of [
+    ["listMcpServers", "mcp", "compact"], ["listMyCompactAt", "compactAt", "create"],
+    ["listAppModels", "compactAt", "create"],
+  ]) {
+    const f = setupCloud();
+    f.app[method] = () => { throw new Error("offline"); };
+    const result = await f.run();
+    assert.equal(result[field].status, "skipped");
+    assert.deepEqual(f.writes.map(([name]) => name), [expected]);
+    assert.equal(result.configured, false);
+  }
+  const f = setupCloud({ servers: [bridge], personal: [{ model: "demo", compactAt: 2_000_000 }] });
+  const result = await f.run();
+  assert.equal(result.compactAt.status, "already_configured");
+  assert.equal(result.configured, true);
+  assert.deepEqual(f.writes, []);
+});
+
+test("仅调高可用免费或广告长上下文模型，剥离供应商前缀且失败隔离脱敏，最终以复查为准", async () => {
+  const paid = { ...longModel, id: "paid/paid-model", pricing: null };
+  const prefixed = { ...longModel, id: "deepseek/demo" };
+  const ads = { ...paid, ads: true, id: "zai/ads", limits: { context: 500_000 } };
+  const models = [paid, prefixed, ads, { ...ads, id: "mirror/ads" }, { ...longModel, id: "vendor/" + "x".repeat(64) },
+    ...[{ auth: "other" }, { byok: true }, { unavailable: "offline" }, { id: "" }, { id: "vendor/" + "x".repeat(65) },
+      { id: "vendor/bad_slug!" }, { limits: { context: 400_000 } }, { limits: { context: 700_000.5 } }, { limits: {} }]
+      .map((patch, i) => ({ ...ads, id: "invalid-" + i, ...patch }))];
+  const f = setupCloud({ models, personal: [{ model: "ads", compactAt: 250_000 }] });
+  const original = f.app.upsertMyCompactAt;
+  const attempted = [];
+  f.app.upsertMyCompactAt = (...args) => {
+    attempted.push(args[2]);
+    if (args[2].model === "demo") throw new Error("private failure");
+    original(...args);
+  };
+  const result = await f.run();
+  assert.deepEqual(attempted, [raised[0], { model: "ads", compactAt: 500_000 }, { ...raised[0], model: "x".repeat(64) }]);
+  assert.equal(result.compactAt.status, "partial");
+  assert.equal(result.compactAt.updated, 2);
+  assert.equal(result.compactAt.errors.length, 1);
+  assert.doesNotMatch(JSON.stringify(result), /private failure/u);
+  assert.equal(result.configured, true);
+});
+
+test("没有免费候选时最多调高前五个可用模型，找不到目标或复查未生效仍不自动通过", async () => {
+  const models = Array.from({ length: 7 }, (_, i) => ({ ...longModel, id: "m" + i, pricing: null }));
+  const f = setupCloud({ models, servers: [bridge] });
+  f.app.listMyCompactAt = () => [];
+  const result = await f.run();
+  assert.deepEqual(f.writes.map(row => row[3].model), ["m0", "m1", "m2", "m3", "m4"]);
+  assert.equal(result.configured, false);
+  const empty = setupCloud({ models: [{ ...longModel, limits: { context: 400_000 } }], servers: [bridge] });
+  assert.equal((await empty.run()).compactAt.status, "no_target");
+  assert.deepEqual(empty.writes, []);
+});
+
+test("MCP 和个人规则均写入失败仍执行复查，不传递原始错误", async () => {
+  const f = setupCloud();
+  f.app.createMcpServer = f.app.upsertMyCompactAt = () => { throw new Error("private failure"); };
+  const result = await f.run();
+  assert.equal(result.mcp.status, "failed");
+  assert.equal(result.compactAt.status, "failed");
+  assert.equal(result.compactAt.updated, 0);
+  assert.equal(result.configured, false);
+  assert.equal(f.reads.length, 7);
+  assert.doesNotMatch(JSON.stringify(result), /private failure/u);
+});
+
+test("校验登录信息，超时或取消中止在途操作，不再写入或复查", async () => {
+  const f = setupCloud();
+  for (const invalid of [null, {}, { orgId: " ", clerk: {} }, { orgId: "org" }])
+    await assert.rejects(f.run({ session: invalid }), /登录信息不完整/u);
+  await assert.rejects(f.run({ signal: AbortSignal.abort() }), { name: "AbortError" });
+  await assert.rejects(f.run({ sessionJwt: () => "" }), /登录状态/u);
+  assert.equal(f.tickets.length, 0);
+  assert.equal(f.reads.length, 0);
+  for (const method of ["listMcpServers", "createMcpServer", "upsertMyCompactAt"]) {
+    const cloud = setupCloud();
+    const controller = new AbortController();
+    const start = Promise.withResolvers();
+    cloud.app[method] = (...args) => {
+      start.resolve(args.at(-2));
+      return new Promise(() => {});
+    };
+    const timeout = method === "createMcpServer";
+    const pending = cloud.run({ signal: controller.signal, timeoutMs: timeout ? 10 : 15_000 });
+    const signal = await start.promise;
+    if (!timeout) controller.abort();
+    await assert.rejects(pending, { name: timeout ? "TimeoutError" : "AbortError" });
+    assert.equal(signal.aborted, true);
+    assert.ok(cloud.reads.length <= 4);
+    assert.equal(cloud.writes.length, method === "upsertMyCompactAt" ? 1 : 0);
+  }
+});
+
 function fixture(t) {
   const stateDir = mkdtempSync(path.join(tmpdir(), "capy-guide-"));
   const marker = path.join(stateDir, "setup-guide-shown.json");
@@ -208,6 +399,7 @@ test("弹窗文案采用无换行精简短句，明确账号与具体缺项原�
   }
   const bothMissing = formatSetupPromptMessage({ accountId: signedIn.accountId, inspection: missing });
   assert.match(bothMissing, /还缺 2 项必配.*占位 MCP（尚未创建 bridge）.*模型 Compact at（尚未设置）/u);
+  assert.match(bothMissing, /一键自动配置.*免费模型.*5 个其他模型/u);
   assert.ok(!bothMissing.includes("\n") && bothMissing.length < 140);
 
   const inspection = evaluateCapySetup({ mcpServers: [bridge], orgCompactAt: [{ compactAt: 350_000 }] });
@@ -248,6 +440,109 @@ for (const method of ["local", "browser"]) {
     assert.equal(listen.mock.callCount(), 0);
   });
 }
+
+test("仅已确认可修复的缺项显示首个自动配置按钮，其他步骤均不写入", async t => {
+  const { create } = fixture(t);
+  const configure = t.mock.fn(assert.fail);
+  const manual = ["open_readme", "recheck", "continue"];
+  const conflict = { ...bridge, transport: "http" };
+  for (const [servers, personal, automatic] of [
+    [[], raised, true], [[{ ...bridge, enabled: false }], raised, true], [[bridge], [], true],
+    [[conflict], [], true], [[conflict], raised, false], [[{ ...bridge, projectId: "p" }], raised, false],
+    [null, null, false],
+  ]) {
+    const inspect = () => evaluateCapySetup({ mcpServers: servers, myCompactAt: personal });
+    const guide = create({ inspect, configure });
+    const step = await guide.ask("local", {});
+    assert.deepEqual(step.options.map(o => o.value), automatic ? ["auto_configure", ...manual] : manual);
+    assert.equal(step.message.includes("一键自动配置"), automatic);
+    assert.equal(step.message.includes("5 个其他模型"), automatic && personal.length === 0);
+    assert.doesNotMatch(step.message, /[\r\n]/u);
+    if (!automatic) await assert.rejects(guide.ask("local", { setup_1: "auto_configure" }), /无效/u);
+    await guide.ask("local", { setup_1: "open_readme" });
+    await guide.ask("local", { setup_2: "recheck" });
+    assert.equal(await guide.ask("local", { setup_3: "continue" }), null);
+  }
+  const manualOnly = create({ inspect: () => missing });
+  assert.doesNotMatch((await manualOnly.ask("local", {})).message, /一键自动配置/u);
+  await assert.rejects(manualOnly.ask("local", { setup_1: "auto_configure" }), /无效/u);
+  assert.equal(await create({ inspect: () => complete, configure }).ask("browser", {}), null);
+  assert.equal(configure.mock.callCount(), 0);
+});
+
+test("主动点击才写入，重复与并发回答共用一次配置，复查配齐立即结束", async t => {
+  const { create, login, opened } = fixture(t);
+  const gate = Promise.withResolvers();
+  const configure = t.mock.fn(() => gate.promise);
+  const guide = create({ inspect: () => missing, configure });
+  const step = await guide.ask("browser", {});
+  assert.deepEqual(step.options[0], {
+    label: "一键自动配置（推荐）", value: "auto_configure", hint: "自动创建/启用 bridge 占位 MCP 并调高免费长上下文模型 Compact at",
+  });
+  assert.equal(configure.mock.callCount(), 0);
+  const click = () => guide.ask("browser", { setup_1: "auto_configure" });
+  const pending = Promise.all([click(), click()]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(configure.mock.callCount(), 1);
+  const [input] = configure.mock.calls[0].arguments;
+  assert.equal(input.method, "browser");
+  assert.equal(input.session, signedIn);
+  assert.equal(input.orgId, signedIn.orgId);
+  assert.equal(input.accountId, signedIn.accountId);
+  assert.equal(input.timeoutMs, 15_000);
+  assert.equal(input.signal.aborted, false);
+  assert.equal(guide.takeSession("browser"), undefined);
+  gate.resolve({ inspection: complete, configured: true });
+  assert.deepEqual(await pending, [null, null]);
+  assert.equal(await click(), null);
+  assert.equal(guide.takeSession("browser"), signedIn);
+  assert.equal(configure.mock.callCount(), 1);
+  assert.equal(login.login.mock.callCount(), 1);
+  assert.deepEqual(opened, []);
+});
+
+test("配置结果以复查为准，冲突显示剩余缺口，移除不适用的按钮，失败不泄露原始错误", async t => {
+  const { create } = fixture(t);
+  const inspection = evaluateCapySetup({ mcpServers: [{ ...bridge, projectId: "scope" }], myCompactAt: raised });
+  const configure = t.mock.fn(() => ({
+    configured: true, inspection, mcp: { status: "conflict", reason: "project_scoped" },
+    compactAt: { status: "partial", updated: 2, errors: ["private failure"] },
+  }));
+  const guide = create({ inspect: () => missing, configure });
+  await guide.ask("local", {});
+  const answers = { setup_1: "auto_configure" };
+  const next = await guide.ask("local", answers);
+  assert.equal(await guide.ask("local", { ...answers }), next);
+  assert.equal(configure.mock.callCount(), 1);
+  assert.equal(next.key, "setup_2");
+  assert.match(next.message, /未改动.*调高 2 个模型.*部分模型写入失败.*仅对单个项目生效/u);
+  assert.doesNotMatch(next.message, /private failure|[\r\n]/u);
+  assert.equal(next.options.length, 3);
+  assert.equal(await guide.ask("local", { ...answers, setup_2: "continue" }), null);
+  const failed = create({ inspect: () => missing, configure() { throw new Error("private failure"); } });
+  await failed.ask("local", {});
+  const retry = await failed.ask("local", answers);
+  assert.match(retry.message, /自动配置未完成.*重新检测/u);
+  assert.doesNotMatch(retry.message, /private failure/u);
+  assert.equal(failed.takeSession("local"), undefined);
+});
+
+test("自动配置回调不响应取消时，15 秒截止仍能返回原生步骤", async t => {
+  const { create } = fixture(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const started = Promise.withResolvers();
+  const guide = create({ inspect: () => missing, configure({ signal }) {
+    started.resolve(signal);
+    return new Promise(() => {});
+  } });
+  await guide.ask("local", {});
+  const result = guide.ask("local", { setup_1: "auto_configure" });
+  const signal = await started.promise;
+  t.mock.timers.tick(15_000);
+  assert.match((await result).message, /请求超时/u);
+  assert.equal(signal.aborted, true);
+  assert.equal(guide.takeSession("local"), undefined);
+});
 
 test("同一回答并发和连续重复均复用结果，按新 key 可以再次打开或实查", async t => {
   const { create, login, opened } = fixture(t);

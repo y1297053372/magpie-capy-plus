@@ -3,6 +3,14 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 每个版本记录新增、修复与升级注意；历史条目保留当时名称。
 
+## 1.3.2 — 2027-01-03
+
+- **Magpie 登录向导新增「一键自动配置 Capy 端」与文档结构重构**（file 与 SQLite 双后端全量语义测试均达 **3,566 项**通过，较 1.3.1 新增 14 项）：
+  - `src/capy/adapters/capy/app-client.mjs` 新增 3 个零重试写入方法：`createMcpServer`（`POST /orgs/:orgId/mcp-servers`）、`enableMcpServer`（`POST /orgs/:orgId/mcp-servers/:serverId/enable`）与 `upsertMyCompactAt`（`PUT /orgs/:orgId/me/models/compact-at`）；
+  - `src/capy/application/setup-guide.mjs` 新增 `BRIDGE_MCP_PAYLOAD` 与 `configureCapySetup`：仅在用户于 Magpie 登录弹窗内主动点击 **「一键自动配置（推荐）」** 后才执行写入（绝不静默写入），自动创建或启用 `bridge`（STDIO / All projects）占位 MCP，并将账号目录中免费长上下文模型的个人 `Compact at`（自动剥离供应商前缀为纯模型名）调高至模型上下文上限（如 `1,048,576`），不覆盖冲突的同名配置、不降低已有更高阈值；写完用同一短效 JWT 立即复查，配齐直接自动完成登录，保留 Magpie 双调幂等保护与 `dispose()` 立即中止；
+  - `scripts/publish-npm.mjs` 固定向官方源 `https://registry.npmjs.org` 发布并在本地运行时透传交互终端（支持 2FA OTP）；
+  - 精简重构 `README.md` 与 `README_EN.md`，将完整配置/环境变量/DSH 扩展与排障/已知限制拆分至独立文档 `docs/configuration.md` 与 `docs/troubleshooting.md`，并新增 GitHub Issue/PR 模板与 Social Preview 封面图。
+
 ## 1.3.1 — 2027-01-02
 
 - **重构 Capy 登录后配置检测与 Magpie 窗口内原生引导**（file 与 SQLite 双后端全量语义测试均达 **3,552 项**通过，较 1.3.0 新增 28 项）：

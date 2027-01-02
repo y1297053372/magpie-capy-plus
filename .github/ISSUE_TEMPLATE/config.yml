@@ -3,6 +3,6 @@ contact_links:
   - name: 💬 社区讨论与提问（Discussions）
     url: https://github.com/y1297053372/magpie-capy-bridge/discussions
     about: 使用交流、模型配置分享、非 Bug 类疑问欢迎在这里讨论
-  - name: 📖 快速上手与 FAQ（README）
-    url: https://github.com/y1297053372/magpie-capy-bridge#常见问题faq
-    about: 查看 bridge 占位 MCP、Compact at 设置与常见报错排查
+  - name: 📖 常见问题 FAQ 与已知限制（troubleshooting.md）
+    url: https://github.com/y1297053372/magpie-capy-bridge/blob/main/docs/troubleshooting.md
+    about: 查看 401/403/409 排障、压缩与宿主重启恢复指南及已知限制

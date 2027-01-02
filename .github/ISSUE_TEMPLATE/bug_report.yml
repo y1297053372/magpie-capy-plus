@@ -6,13 +6,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈！提交前请确认已阅读 [常见问题 FAQ](https://github.com/y1297053372/magpie-capy-bridge#常见问题faq)。
+        感谢反馈！提交前请确认已阅读 [常见问题 FAQ 与已知限制](https://github.com/y1297053372/magpie-capy-bridge/blob/main/docs/troubleshooting.md)。
         **安全提醒：切勿粘贴真实 Cookie、JWT、Token、邮箱、手机号或未脱敏的原始日志 / 状态目录文件！**
   - type: input
     id: versions
     attributes:
       label: 环境与版本（Magpie / CapyBridge / OS）
-      placeholder: "例如：Magpie 0.1.8285 · CapyBridge v1.3.1 · Windows 11"
+      placeholder: "例如：Magpie 0.1.8285 · CapyBridge v1.3.2 · Windows 11"
     validations:
       required: true
   - type: dropdown
