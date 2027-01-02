@@ -18,16 +18,22 @@ const file = new URL("../package.json", import.meta.url)
 const original = readFileSync(file, "utf8")
 const pkg = JSON.parse(original)
 
+const isCi = process.env.CI === "true"
+const extraArgs = process.argv.slice(2)
+const cmd = ["npm", "publish", "--access", "public", "--registry=https://registry.npmjs.org", ...extraArgs].join(" ")
+
 pkg.name = PUBLISH_AS
 writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n")
 try {
-  const r = spawnSync("npm publish --access public", { shell: true, encoding: "utf8" })
-  if (r.stdout) process.stdout.write(r.stdout)
-  if (r.stderr) process.stderr.write(r.stderr)
+  const r = spawnSync(cmd, isCi ? { shell: true, encoding: "utf8" } : { shell: true, stdio: "inherit" })
+  if (isCi) {
+    if (r.stdout) process.stdout.write(r.stdout)
+    if (r.stderr) process.stderr.write(r.stderr)
+  }
   if (r.status !== 0) {
     const text = `${r.stdout ?? ""}${r.stderr ?? ""}`
     const exists = /E409|previously staged|EPUBLISHCONFLICT|cannot publish over/i.test(text)
-    if (exists && process.env.CI === "true") {
+    if (exists && isCi) {
       console.warn(`\n! npm 已有 ${PUBLISH_AS}@${pkg.version}，按已发布处理（CI）\n`)
       process.exitCode = 0
     } else {

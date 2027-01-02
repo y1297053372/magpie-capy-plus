@@ -9,7 +9,9 @@
 原生设备隧道 · 占位 MCP 动态工具桥 · 全链路双向压缩 · Magpie 窗口内自动配置检测向导
 
 <p>
-  <a href="https://github.com/y1297053372/magpie-capy-bridge/releases/tag/v1.3.1"><img src="https://img.shields.io/github/v/release/y1297053372/magpie-capy-bridge?label=version&color=2563eb" alt="Release" /></a>
+  <a href="https://www.npmjs.com/package/magpie-capy-bridge"><img src="https://img.shields.io/npm/v/magpie-capy-bridge?label=npm&color=cb3837" alt="npm" /></a>
+  <a href="https://www.npmjs.com/package/magpie-capy-bridge"><img src="https://img.shields.io/npm/dm/magpie-capy-bridge?label=downloads&color=0284c7" alt="npm downloads" /></a>
+  <a href="https://github.com/y1297053372/magpie-capy-bridge/releases/tag/v1.3.1"><img src="https://img.shields.io/github/v/release/y1297053372/magpie-capy-bridge?label=release&color=2563eb" alt="Release" /></a>
   <a href="https://github.com/y1297053372/magpie-capy-bridge/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/tests-3%2C552%20passed-16a34a" alt="Tests" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-0f766e" alt="License" /></a>
   <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/Magpie-Plugin-7c3aed" alt="Magpie Plugin" /></a>
@@ -60,17 +62,17 @@ flowchart LR
 
 ### 1. 安装
 
-先安装并启动 Magpie。用下面的命令固定到正式版，无需单独安装 npm 包。
+先安装并启动 Magpie。推荐直接从 npm 一键安装正式版：
 
 ```bash
-magpie plugin add github:y1297053372/magpie-capy-bridge#v1.3.1
+magpie plugin add magpie-capy-bridge
 magpie plugin list
 ```
 
-列表中 `magpie-capy-bridge` 显示 `on` 即已启用。还可通过以下方式安装。
+列表中 `magpie-capy-bridge` 显示 `on` 即已启用。还可通过以下方式安装：
 
-- **跟随 `main`** 可运行 `magpie plugin add github:y1297053372/magpie-capy-bridge`。手动执行 `magpie plugin update` 会更新所有已启用的插件，请先等工具执行完毕。
-- 在 **Magpie 桌面端** 打开 **Plugins → Add a plugin → GitHub**，填写 `y1297053372/magpie-capy-bridge`。需要固定版本时用上面的带标签命令。
+- **从 GitHub 固定版本**：`magpie plugin add github:y1297053372/magpie-capy-bridge#v1.3.1`（跟随 `main` 去掉 `#v1.3.1`）。
+- **Magpie 桌面端**：在 **Plugins → Discover** 搜索 `CapyBridge` 直接安装，或在 **Add a plugin** 输入 `magpie-capy-bridge`（或 GitHub `y1297053372/magpie-capy-bridge`）。手动执行 `magpie plugin update` 会更新所有已启用插件，请先等在途工具执行完毕。
 
 更新插件前，建议先让在途的工具调用结束。如果热重载恰逢工具交付，新宿主可核对完整回填，但无法接管旧工具的执行或保证对话自动继续。
 

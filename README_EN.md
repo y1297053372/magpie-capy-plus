@@ -9,7 +9,9 @@
 Native Device Tunnel · Placeholder `bridge` MCP Tool Bridge · Cross-Agent Compaction · In-App Setup Wizard
 
 <p>
-  <a href="https://github.com/y1297053372/magpie-capy-bridge/releases/tag/v1.3.1"><img src="https://img.shields.io/github/v/release/y1297053372/magpie-capy-bridge?label=version&color=2563eb" alt="Release" /></a>
+  <a href="https://www.npmjs.com/package/magpie-capy-bridge"><img src="https://img.shields.io/npm/v/magpie-capy-bridge?label=npm&color=cb3837" alt="npm" /></a>
+  <a href="https://www.npmjs.com/package/magpie-capy-bridge"><img src="https://img.shields.io/npm/dm/magpie-capy-bridge?label=downloads&color=0284c7" alt="npm downloads" /></a>
+  <a href="https://github.com/y1297053372/magpie-capy-bridge/releases/tag/v1.3.1"><img src="https://img.shields.io/github/v/release/y1297053372/magpie-capy-bridge?label=release&color=2563eb" alt="Release" /></a>
   <a href="https://github.com/y1297053372/magpie-capy-bridge/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/tests-3%2C552%20passed-16a34a" alt="Tests" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-0f766e" alt="License" /></a>
   <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/Magpie-Plugin-7c3aed" alt="Magpie Plugin" /></a>
@@ -60,14 +62,14 @@ flowchart LR
 
 ### 1. Install
 
-Install and start [Magpie](https://usemagpie.ai), then add CapyBridge pinned to the latest release:
+Install and start [Magpie](https://usemagpie.ai), then install CapyBridge from npm:
 
 ```bash
-magpie plugin add github:y1297053372/magpie-capy-bridge#v1.3.1
+magpie plugin add magpie-capy-bridge
 magpie plugin list
 ```
 
-Verify `magpie-capy-bridge` is listed as `on`. You can also follow `main` with `magpie plugin add github:y1297053372/magpie-capy-bridge`, or install via **Magpie Desktop → Plugins → Add a plugin → GitHub → `y1297053372/magpie-capy-bridge`**.
+Verify `magpie-capy-bridge` is listed as `on`. You can also install from GitHub (`magpie plugin add github:y1297053372/magpie-capy-bridge#v1.3.1`), or via **Magpie Desktop → Plugins → Discover** (search `CapyBridge`) / **Add a plugin**.
 
 ### 2. Sign In to Capy
 
